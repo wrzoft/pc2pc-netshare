@@ -1,11 +1,8 @@
 @echo off
 chcp 65001 >nul
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-    exit /b
-)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$lines = Get-Content -LiteralPath '%~f0' -Encoding UTF8; $idx = [Array]::IndexOf($lines, '___PS_START___'); Invoke-Expression (($lines[($idx+1)..($lines.Count-1)]) -join \"`n\")"
+net session >nul 2>&1 || (powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs" & exit /b)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-Content -LiteralPath '%~f0' -Raw -Encoding UTF8; $p = $c -split '___PS_START___[ \t]*\r?\n', 2; if ($p.Count -lt 2) { throw 'Marker not found' }; Invoke-Expression $p[1]"
+if %errorlevel% neq 0 pause
 exit /b
 ___PS_START___
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -83,16 +80,19 @@ function Wait-Enter {
 }
 
 function Get-ActiveAdapters {
-    $list = @()$nics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+    $list = @()
+    $nics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
         Where-Object {
             $_.OperationalStatus -eq 'Up' -and
-            $_.NetworkInterfaceType -ne 'Loopback' -and$_.Description -notmatch 'Loopback|Pseudo|Teredo|6to4|isatap|WAN Miniport|Kernel Debug'
+            $_.NetworkInterfaceType -ne 'Loopback' -and
+            $_.Description -notmatch 'Loopback|Pseudo|Teredo|6to4|isatap|WAN Miniport|Kernel Debug'
         }
-    foreach ($nic in$nics) {
-        $ipv4 =$nic.GetIPProperties().UnicastAddresses |
+    foreach ($nic in $nics) {
+        $ipv4 = $nic.GetIPProperties().UnicastAddresses |
             Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } |
             Select-Object -First 1
-        $ipStr = if ($ipv4) { $ipv4.Address.IPAddressToString } else {$T[$Lang].NoIP }$list += [PSCustomObject]@{
+        $ipStr = if ($ipv4) { $ipv4.Address.IPAddressToString } else { $T[$Lang].NoIP }
+        $list += [PSCustomObject]@{
             Name        = $nic.Name
             Description = $nic.Description
             IPv4        = $ipStr
@@ -128,14 +128,15 @@ function Enable-ICS {
     $dstIdx = Read-Host $T[$Lang].PromptLan
 
     if (-not ($srcIdx -as [int]) -or -not ($dstIdx -as [int]) -or
-        [int]$srcIdx -lt 1 -or [int]$srcIdx -gt$adapters.Count -or
-        [int]$dstIdx -lt 1 -or [int]$dstIdx -gt$adapters.Count -or
-        $srcIdx -eq$dstIdx) {
+        [int]$srcIdx -lt 1 -or [int]$srcIdx -gt $adapters.Count -or
+        [int]$dstIdx -lt 1 -or [int]$dstIdx -gt $adapters.Count -or
+        $srcIdx -eq $dstIdx) {
         Write-Host $T[$Lang].InvalidIdx -ForegroundColor Red
         return
     }
 
-    $inet =$adapters[[int]$srcIdx - 1]$lan  = $adapters[[int]$dstIdx - 1]
+    $inet = $adapters[[int]$srcIdx - 1]
+    $lan  = $adapters[[int]$dstIdx - 1]
 
     Write-Host ("`n" + ($T[$Lang].Step1 -f $lan.Name)) -ForegroundColor Yellow
     sc.exe stop icssvc 2>$null | Out-Null
@@ -191,8 +192,9 @@ function Disable-ICS {
     try {
         regsvr32 /s hnetcfg.dll
         $m = New-Object -ComObject HNetCfg.HNetShare
-        foreach ($conn in $m.EnumEveryConnection) {$cfg = $m.INetSharingConfigurationForINetConnection.Invoke($conn)
-            if ($cfg.SharingEnabled) {$cfg.DisableSharing() }
+        foreach ($conn in $m.EnumEveryConnection) {
+            $cfg = $m.INetSharingConfigurationForINetConnection.Invoke($conn)
+            if ($cfg.SharingEnabled) { $cfg.DisableSharing() }
         }
     } catch { }
     sc.exe stop SharedAccess 2>$null | Out-Null
@@ -202,7 +204,7 @@ function Disable-ICS {
         if ($ad.IPv4 -eq "192.168.137.1") {
             netsh interface ipv4 set address name="$($ad.Name)" source=dhcp 2>$null | Out-Null
             netsh interface ipv4 set dnsservers name="$($ad.Name)" source=dhcp 2>$null | Out-Null
-            Write-Host ($T[$Lang].RestoredDhcp -f$ad.Name) -ForegroundColor Green
+            Write-Host ($T[$Lang].RestoredDhcp -f $ad.Name) -ForegroundColor Green
         }
     }
     Write-Host "`n$($T[$Lang].DoneDisable)" -ForegroundColor Cyan
